@@ -13,6 +13,8 @@ import pandas as pd
 import ipywidgets as widgets
 from IPython.display import display
 
+from src.fetch_data import DEFAULT_START, DEFAULT_END
+
 plt.rcParams["font.family"] = "serif"
 
 OVERLAY_INDICATORS = {
@@ -109,30 +111,100 @@ def plot_price_with_indicator(df, indicator, range_label, ticker="Ticker"):
     plt.show()
 
 
-def build_interactive_dashboard(df, ticker="Ticker"):
+def build_interactive_dashboard(default_ticker="AAPL"):
     """
-    Creates two side-by-side dropdowns (indicator, time range) and
-    links them to plot_price_with_indicator via ipywidgets.
+    Full dashboard with a searchable ticker dropdown (search box + dropdown
+    that filters live), indicator dropdown, and range dropdown. Fetches
+    and caches data per ticker on selection.
     """
-    indicator_options = list(OVERLAY_INDICATORS.keys()) + SUBPANEL_INDICATORS
+    from src.fetch_data import fetch_ohlcv, get_sp500_tickers, DEFAULT_START, DEFAULT_END
+    from src.indicators import compute_all_indicators
 
+    print("Loading S&P 500 ticker list...")
+    sp500_tickers = get_sp500_tickers()
+
+    # --- Widgets ---
+    search_box = widgets.Text(
+        placeholder="Search ticker...",
+        description="Search:",
+    )
+    ticker_dropdown = widgets.Dropdown(
+        options=sp500_tickers,
+        value=default_ticker if default_ticker in sp500_tickers else sp500_tickers[0],
+        description="Ticker:",
+    )
     indicator_dropdown = widgets.Dropdown(
-        options=indicator_options, value="None", description="Indicator:"
+        options=list(OVERLAY_INDICATORS.keys()) + SUBPANEL_INDICATORS,
+        value="None", description="Indicator:"
     )
     range_dropdown = widgets.Dropdown(
         options=list(RANGE_OPTIONS.keys()), value="1Y", description="Range:"
     )
 
-    controls = widgets.HBox([indicator_dropdown, range_dropdown])
+    controls = widgets.HBox([search_box, ticker_dropdown, indicator_dropdown, range_dropdown])
+    output = widgets.Output()
 
-    out = widgets.interactive_output(
-        plot_price_with_indicator,
-        {
-            "df": widgets.fixed(df),
-            "indicator": indicator_dropdown,
-            "range_label": range_dropdown,
-            "ticker": widgets.fixed(ticker),
-        },
-    )
+    # simple in-memory cache so switching back to a ticker doesn't re-fetch
+    data_cache = {}
 
-    display(controls, out)
+    # --- Search filtering logic ---
+    def update_ticker_options(change):
+        query = search_box.value.upper().strip()
+        if query:
+            filtered = [t for t in sp500_tickers if query in t]
+        else:
+            filtered = sp500_tickers
+        if filtered:
+            ticker_dropdown.options = filtered
+            ticker_dropdown.value = filtered[0]
+        else:
+            ticker_dropdown.options = ["No matches"]
+
+    search_box.observe(update_ticker_options, names="value")
+
+    # --- Data fetching ---
+    def get_data(ticker):
+        if ticker not in data_cache:
+            with output:
+                print(f"Fetching {ticker}...")
+            df = fetch_ohlcv(ticker=ticker, start=DEFAULT_START, end=DEFAULT_END)
+            if df.empty:
+                data_cache[ticker] = None
+            else:
+                df = compute_all_indicators(df)
+                data_cache[ticker] = df
+        return data_cache[ticker]
+
+    # --- Redraw logic ---
+    def redraw(change=None):
+        output.clear_output(wait=True)
+        ticker = ticker_dropdown.value
+
+        if ticker == "No matches":
+            with output:
+                print("No tickers match your search.")
+            return
+
+        df = get_data(ticker)
+
+        with output:
+            if df is None or df.empty:
+                print(f"No data available for {ticker}.")
+                return
+
+            available_days = len(df)
+            requested_days = RANGE_OPTIONS.get(range_dropdown.value)
+            if isinstance(requested_days, int) and available_days < requested_days:
+                print(f"Note: {ticker} only has {available_days} trading days of "
+                      f"history — showing full available range instead of {range_dropdown.value}.")
+
+            plot_price_with_indicator(
+                df, indicator_dropdown.value, range_dropdown.value, ticker=ticker
+            )
+
+    ticker_dropdown.observe(redraw, names="value")
+    indicator_dropdown.observe(redraw, names="value")
+    range_dropdown.observe(redraw, names="value")
+
+    display(controls, output)
+    redraw()  # initial draw

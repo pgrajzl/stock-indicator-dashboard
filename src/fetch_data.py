@@ -3,6 +3,8 @@ fetch_data.py
 Pulls daily OHLCV (Open, High, Low, Close, Volume) data for a single
 stock ticker via yfinance, for use in the indicator dashboard.
 """
+import io
+import requests
 
 import pandas as pd
 import yfinance as yf
@@ -36,6 +38,20 @@ def save_ohlcv(df, ticker):
     out_path = DATA_DIR / f"{ticker}_ohlcv.csv"
     df.to_csv(out_path)
     print(f"Saved {ticker} OHLCV data to {out_path}")
+
+
+def get_sp500_tickers():
+    url = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; research script)"}
+
+    resp = requests.get(url, headers=headers)
+    resp.raise_for_status()
+
+    tables = pd.read_html(io.StringIO(resp.text))
+    sp500_table = tables[0]
+    tickers = sp500_table["Symbol"].tolist()
+    tickers = [t.replace(".", "-") for t in tickers]
+    return sorted(tickers)
 
 
 def main():
